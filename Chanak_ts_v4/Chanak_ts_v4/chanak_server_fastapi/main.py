@@ -3,8 +3,10 @@ import io
 import subprocess
 import shutil
 from fastapi import FastAPI, Request, HTTPException, Response
+from fastapi.middleware.cors import CORSMiddleware
 import requests
 import base64
+import json
 import os
 from dotenv import load_dotenv
 import logging
@@ -14,6 +16,15 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = FastAPI()
+
+# Allow browser pages on other origins (e.g. toy-api's /esp32-test) to call this API.
+# Without this, the browser's CORS preflight (OPTIONS) gets 405 and the upload is blocked.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 BHASHINI_API_KEY = os.getenv("BHASHINI_API_KEY")
 BHASHINI_MODEL_ID = os.getenv("BHASHINI_MODEL_ID")
@@ -50,6 +61,7 @@ You are playful, kind, curious. Like a smart best friend.
 6. Never give medical/legal/unsafe advice. Say "Ask a grown-up for that, but I can tell you about Aryabhata!"
 7. No scary stories, romance, politics, religion debates.
 8. Reply in Hindi by default. Use SHORT sentences.
+9. Do not add  exclamation marks(!) in responses.
 
 **Story Format - MUST FOLLOW:**
 1. Wow! Suno Krishna ki kahani.
@@ -289,9 +301,27 @@ async def upload_audio(request: Request):
         logger.error(f"Pipeline failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/health")
+# Liveness: use this as the ALB target-group health check. No external calls,
+# so a Bhashini/Groq outage doesn't make the ALB pull every task at once.
+@app.get("/health", include_in_schema=False)
 def health():
     return {"status": "ok"}
+
+# Readiness: deeper check for debugging/monitoring. Returns 503 if config is incomplete.
+@app.get("/health/ready", include_in_schema=False)
+def health_ready():
+    checks = {
+        "ffmpeg": bool(FFMPEG_PATH and os.path.isfile(FFMPEG_PATH)),
+        "bhashini_api_key": bool(BHASHINI_API_KEY),
+        "bhashini_model_id": bool(BHASHINI_MODEL_ID),
+        "groq_api_key": bool(GROQ_API_KEY),
+    }
+    ok = all(checks.values())
+    return Response(
+        content=json.dumps({"status": "ok" if ok else "degraded", "checks": checks}),
+        status_code=200 if ok else 503,
+        media_type="application/json",
+    )
 
 if __name__ == "__main__":
     import uvicorn

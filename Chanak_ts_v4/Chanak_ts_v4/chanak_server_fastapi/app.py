@@ -6,7 +6,7 @@ from psycopg2.extras import RealDictCursor
 from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, HTTPException, Depends, status, APIRouter
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field
@@ -468,10 +468,30 @@ def download_firmware():
 app.include_router(api)
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
+@app.get("/esp32-test")
+async def serve_esp32_test():
+    return FileResponse(FRONTEND_DIR / "esp32_test.html")
+
 @app.get("/")
 async def serve_index():
     return FileResponse(FRONTEND_DIR / 'index.html')
 
-@app.get("/health")
+# Liveness: use this as the ALB target-group health check. It deliberately does not
+# touch the database, so a DB blip doesn't make the ALB pull every task at once.
+@app.get("/health", include_in_schema=False)
 def health():
     return {"ok": True}
+
+# Readiness: deeper check for debugging/monitoring. Returns 503 if the DB is unreachable.
+@app.get("/health/ready", include_in_schema=False)
+def health_ready():
+    try:
+        conn = psycopg2.connect(DATABASE_URL, connect_timeout=3)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+        finally:
+            conn.close()
+    except Exception as e:
+        return JSONResponse(status_code=503, content={"ok": False, "database": "unreachable", "error": type(e).__name__})
+    return {"ok": True, "database": "ok"}
